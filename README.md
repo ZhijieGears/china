@@ -43,7 +43,7 @@ assert_eq!(china::plate("京 A·D12345")?.kind, PlateKind::Electric);
 # Ok::<(), Error>(())
 ```
 
-Spaces, wide letters and small ones are taken and put right: store what comes back (`number`), not what somebody typed. An identity card of 15 digits comes back as the one of 18 that took its place. A right check digit means that nobody mistyped it, no more.
+Spaces, wide letters and small ones are taken and put right: store what comes back (`number`), not what somebody typed. An identity card of 15 digits comes back as the one of 18 that took its place. A right check digit means that nobody mistyped it, no more. There is no clock in here, so compare `born` with today. For a company take only `TaxNumber::Company`: `Other` may be a mistyped one.
 
 ### Amounts in words
 
@@ -87,9 +87,9 @@ assert_eq!(invoice.doubts(), [Doubt::Total]);
 # Ok::<(), Error>(())
 ```
 
-**Everybody can make such a file.** `doubts` finds what does not add up; whether an invoice is genuine only the tax office knows: have it checked. An invoice is paid once: keep `code` and `number` of every one you took, and refuse the same again.
+**Everybody can make such a file.** `doubts` finds what is missing and what does not add up; none of them does not mean that the amounts are right, and whether an invoice is genuine only the tax office knows: have it checked. What a QR code gives is always in doubt, as the names are not in it. An invoice is paid once: keep `code` and `number` of every one you took, and refuse the same again.
 
-From a PDF you need its words and where they stand, in millimetres from the upper left corner, each page from 0. Leave out words that are turned or cannot be seen: they are stamps and watermarks.
+From a PDF you need its words and where they stand, in millimetres from the upper left corner, each page from 0. Leave out words that are turned or cannot be seen: they are stamps and watermarks. A word may be anything from a letter to a row of a box, but not two columns in one.
 
 ```rust
 use china::{Word, invoice_from_words};
@@ -104,7 +104,7 @@ assert_eq!(invoice.number, "25117000000000000017");
 # Ok::<(), china::Error>(())
 ```
 
-What stands on a page is laid out differently by every program: show somebody what was read if `doubts` finds anything. A scanned page has no words (`not_invoice`).
+What stands on a page is laid out differently by every program: show somebody what was read if `doubts` finds anything. A scanned page has no words (`not_invoice`); a PDF with several invoices is refused (`several`): give the pages of one alone.
 
 ### Have it checked
 
@@ -140,10 +140,10 @@ match tencent.checked(&answer) {
 # }
 ```
 
-- It needs the number, the day, the code of an older one, and an amount: with tax for one with 20 digits and for used cars, without for the others. An older 普通发票 needs its check code, too. All of it is in what was read. What is missing is said by `bad_field`.
+- It needs the number, the day, the code of an older one, and an amount: with tax for one with 20 digits and for used cars, without for the others. An older 普通发票 needs its check code instead. All of it is in what was read. What is missing is said by `bad_field`, before a question is paid for.
 - The tax office answers from the day after an invoice was issued (`too_new`), for five years, and **five times a day for one invoice**: store what you were told.
 - Every question costs money, `not_found` and `differs`, too.
-- `Invoice::differs(&other)` says what is not the same, of all that both have: `number`, `code`, `buyer`, `buyer_number`, `seller`, `seller_number`, `net`, `tax`, `total`, `date`. A digit hidden as `*` fits any.
+- `Invoice::differs(&other)` says what is not the same, of all that both have: `kind`, `number`, `code`, `buyer`, `buyer_number`, `seller`, `seller_number`, `net`, `tax`, `total`, `date`. A digit hidden as `*` fits any.
 - An invoice can be taken back later: ask again before you pay for something large.
 
 ### Issue one
@@ -199,11 +199,12 @@ match baiwang.looked(&answer) {
 # }
 ```
 
-- **One order, one number, for ever.** After `Unknown`, or if no answer came at all, look first; then send it again under the same number: 百旺 knows it by that. Under another number a second invoice is issued. A `Failed` one is put right and sent under the same number, too.
-- Prices with tax: `split_tax(total, &rate)` gives the amount without and the tax. Put both into the line and leave `price` empty, or give it with enough places; `add_up` keeps a tax that is there.
-- A discount is a line below zero right after the line it is for, with the same `name`, `tax_code` and `rate`. All must add up: what does not is a `bad_field` named as the doubt.
+- **One order, one number, for ever.** After `Unknown`, or if no answer came at all, look first; then send it again under the same number: 百旺 knows it by that. Under another number a second invoice is issued. What `look` answers for an order that never arrived is not documented: a `Refused` or an `Unknown` there is no reason for another number either, send the same again. A `Failed` one is put right and sent under the same number, too.
+- Prices with tax: `split_tax(total, &rate)` gives the amount without and the tax. Put both into the line and leave `price` empty: it is reckoned from `quantity`. A price you give has to fit the amount, with at most ten places; `add_up` keeps a tax that is there.
+- A discount is a line below zero right after the line it is for, with the same `name`, `tax_code` and `rate`. All must add up: what does not is a `bad_line` with the line, or a `bad_field` named as the doubt.
+- `looked` gives one `Progress` at a time: ask again after `Working`, some minutes apart, and after each step below.
 - `Progress::Face`: the one who issues has to show their face, now and then. Send `face(number, seller's tax number, &call)`, show what `faced(&answer)` gives as a QR code; they scan it with the app of the tax office. `Progress::Login`: they have to sign in on the pages of 百旺.
-- 百旺 can call an address of yours when something happened. `baiwang_told(&body)` gives the number of the order; look then, as nobody signs the call. Answer with `BAIWANG_TOLD`.
+- 百旺 can call an address of yours when something happened. `baiwang_told(&body)` gives the number of the order; look then, as nobody signs the call. (The body is JSON in Base64, as they send it.) Answer with `BAIWANG_TOLD`.
 
 To take one back, all of it or a part:
 
@@ -216,7 +217,7 @@ let reversal = Reversal {
     original,                        // as it was issued, with its lines and its number
     at: jiff::civil::datetime(2025, 3, 6, 9, 2, 3, 0), // `Issued::at`
     because: Because::Returned,
-    parts: vec![Part { line: 0, amount: 500_000, tax: 65_000 }], // empty for all of it
+    parts: vec![Part { line: 0, amount: 500_000, tax: 65_000 }], // empty for all of it; the tax is its share
     drawer: "张三".into(),
 };
 let request = baiwang.take_back(&reversal, call)?; // answer: `taken`
@@ -261,19 +262,19 @@ Everything is `Clone`, `Debug` and `PartialEq` unless said; enums without anythi
 | `Kind`, `Default` | `Special` (专用), `Ordinary` (普通), `Toll`, `Rail`, `Air`, `Vehicle`, `UsedVehicle`, `Unknown` |
 | `Party`, `Default` | `name`, `tax_number`, `address`, `phone`, `bank`, `account`; on older ones the phone stands behind the address and the account behind the bank |
 | `Line`, `Default` | `name`, `spec`, `unit`, `quantity`, `price` (decimal texts), `amount: Option<i64>`, `rate: Option<Rate>`, `tax: Option<i64>`, `tax_code` |
-| `Rate` | `Percent(String)` (`13`, `1.5`), `Exempt` (免税), `Untaxed` (不征税), `Other(String)` |
+| `Rate` | `Percent(String)` (`13`, `1.5`; not `0.13`: only 0 and 0.5 to 20 can be reckoned with), `Exempt` (免税), `Untaxed` (不征税), `Other(String)` |
 | `Trip`, `Default` | `passenger`, `id`, `ticket`, `legs: Vec<Leg>`, `fare`, `fuel`, `fund`, `refunded: Option<i64>`, `remark` |
 | `Leg`, `Default` | `from`, `to`, `number`, `carrier`, `date: Option<Date>`, `time: Option<Time>`, `seat`, `class` |
-| `Doubt`, `Copy` | `Missing(&'static str)` (`number`, `date`, `total`, `buyer`, `seller`), `Number`, `Buyer`, `Seller` (tax numbers), `Net`, `Tax`, `Total`, `Words`, `LineTax(usize)`, `LineAmount(usize)`; `code()` gives `missing`, `number`, ..., `line_tax`, `line_amount` |
+| `Doubt`, `Copy` | `Missing(&'static str)` (`number`, `date`, `total`, `buyer`, `seller`, `net`; an order not issued yet has no `number` and `date`), `Number`, `Buyer`, `Seller` (tax numbers), `Net`, `Tax`, `Total`, `Words`, `LineTax(usize)`, `LineAmount(usize)`; `code()` gives `missing`, `number`, ..., `line_tax`, `line_amount` |
 | `Word`, `Default` | `page: usize`, `text: String`, `left`, `top`, `width`, `height: f64` |
 | `Call` | `now: Timestamp`, `random: String` (16 to 32 letters and digits) |
 | `Checked` | `invoice: Invoice`, `state: State` |
 | `State` | `Valid`, `Cancelled` (作废), `Reversed` (红冲), `PartlyReversed` |
-| `BaiwangKeys`, `Default`, not `Debug`; so are the other keys | `id`, `secret`, `company`, `login` (the name at 电子税务局, mostly a mobile number), `address` |
-| `Order`, `Default` | `number` (1 to 40 letters, digits, `-`, `_`), `invoice` (`Special` or `Ordinary`), `person: bool` (the buyer is no company), `email`, `phone`, `reason: u8` (0; 1 to 3 for a small business that pays 3% or 1% although it could be free: 1 the duty arose before April 2022, 2 it corrects an earlier one, 3 it gives up being free), `extra` (a JSON object with further fields in the words of 百旺, for special trades) |
+| `BaiwangKeys`, `Default`, not `Debug` and not `PartialEq`; so are the other keys | `id`, `secret`, `company`, `login` (the name at 电子税务局, mostly a mobile number), `address` |
+| `Order`, `Default` | `number` (1 to 40 letters, digits, `-`, `_`), `invoice` (`Special` or `Ordinary`), `person: bool` (the buyer is no company), `email` (several with `,` between), `phone` (as `mobile` gives it), `reason: u8` (0; 1 to 3 for a small business that pays 3% or 1% although it could be free: 1 the duty arose before April 2022, 2 it corrects an earlier one, 3 it gives up being free), `extra` (a `String` with a JSON object: further fields in the words of 百旺, for special trades) |
 | `Reversal` | `number`, `original: Invoice`, `at: DateTime`, `because: Because`, `parts: Vec<Part>`, `drawer` |
 | `Because` | `Mistake` (all of it only), `Returned`, `Stopped`, `Allowance` |
-| `Part`, `Copy` | `line: usize` (from 0, not a discount: it is in the line before it), `amount: i64`, `tax: i64`, both above zero |
+| `Part`, `Copy` | `line: usize` (from 0, not a discount: it is in the line before it), `amount: i64` above zero, `tax: i64`: its share of the tax of the line, 0 if there is none |
 | `Progress` | `Working`, `Login`, `Face`, `Agreement`, `Issued(Box<Issued>)`, `Cancelled(String)`, `Failed(String)` |
 | `Issued` | `invoice`, `at: Option<DateTime>`, `pdf`, `ofd`, `xml`, `page`: addresses, empty until they are ready |
 | `Answer<T>` | `Done(T)`, `Refused(Why, Said)`, `Unknown(Said)` |
@@ -306,6 +307,7 @@ The things made by `new` are not `Clone`: share them in an `Arc`. They show no s
 | `too_large` | larger than you allow, or sums nobody can have |
 | `bad_key` | a key that cannot be right: which |
 | `bad_field` | something in what you gave that is missing or cannot be so: which |
+| `bad_line` | the same in a line: `BadLine(usize, &'static str)`, which line, from 0, and which field; `discount`: it does not stand behind what it is for |
 
 ## Limits
 
@@ -327,6 +329,6 @@ Time and memory grow with the input. No cache is needed; what a provider told yo
 
 ## Tested
 
-Reading: with some 60 public samples of invoices in all formats, and with broken ones. The pages of rail tickets (`invoice_from_words`) only with one made up here. Signatures: against ones made by a second program after the documents. The providers: with answers as they are documented, **not yet with a real account of any of them**.
+Reading: with 55 public samples of invoices, some of them made up by others, in all formats, and with broken ones. The pages of rail tickets (`invoice_from_words`) only with one made up here. Signatures: against ones made by a second program after the documents. The providers: with answers as they are documented, **not yet with a real account of any of them**.
 
 Apache-2.0.

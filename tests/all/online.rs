@@ -106,7 +106,7 @@ fn does_not_ask_without_what_is_needed() {
     assert_eq!(ask(|i| i.net = None), Ok(()));
     assert_eq!(
         ask(|i| (i.net, i.check_code) = (None, String::new())),
-        Err(Error::BadField("net"))
+        Err(Error::BadField("check_code"))
     );
     assert_eq!(
         ask(|i| i.number = "1".into()),
@@ -118,7 +118,10 @@ fn does_not_ask_without_what_is_needed() {
     );
     assert_eq!(ask(|i| i.code.clear()), Err(Error::BadField("code")));
     assert_eq!(ask(|i| i.date = None), Err(Error::BadField("date")));
-    assert_eq!(ask(|i| i.check_code = "密码密码".into()), Ok(()));
+    assert_eq!(
+        ask(|i| i.check_code = "密码密码".into()),
+        Err(Error::BadField("check_code"))
+    );
     let mut one = new();
     one.total = None;
     assert_eq!(
@@ -322,6 +325,20 @@ fn understands_tencent() {
         of(json!({ "RequestId": "r" })),
         Answer::Unknown(_)
     ));
+    // An answer with nothing to compare, or one that came with a failure, is none.
+    assert!(matches!(
+        of(json!({ "Invoice": { "Number": "25117000000000000017", "IsAbandoned": "N" } })),
+        Answer::Unknown(_)
+    ));
+    let fine = json!({ "Response": { "Invoice": { "Number": "25117000000000000017", "Date": "20250305", "AmountWithTax": "1", "IsAbandoned": "N" } } });
+    assert!(matches!(
+        tencent().checked(&answer(200, &fine)),
+        Answer::Done(_)
+    ));
+    assert!(matches!(
+        tencent().checked(&answer(502, &fine)),
+        Answer::Unknown(_)
+    ));
     // Nobody is told that one counts of which nothing is said.
     assert!(matches!(
         of(json!({ "Invoice": { "Number": "1" } })),
@@ -437,6 +454,7 @@ fn issues_an_invoice() -> Result<(), Error> {
         baiwang().issue(&one, &call()).err()
     };
     let field = |name| Some(Error::BadField(name));
+    let line = |at, name| Some(Error::BadLine(at, name));
     assert_eq!(refused(|o| o.number = String::new()), field("number"));
     assert_eq!(refused(|o| o.number = "x".repeat(41)), field("number"));
     assert_eq!(refused(|o| o.invoice.kind = Kind::Rail), field("kind"));
@@ -453,19 +471,19 @@ fn issues_an_invoice() -> Result<(), Error> {
     assert_eq!(refused(|o| o.invoice.net = Some(1)), field("net"));
     assert_eq!(refused(|o| o.invoice.total = Some(-1)), field("total"));
     assert_eq!(refused(|o| o.invoice.lines.clear()), field("lines"));
-    assert_eq!(refused(|o| o.invoice.lines.swap(0, 2)), field("discount"));
-    assert_eq!(refused(|o| o.invoice.lines.swap(1, 2)), field("discount"));
+    assert_eq!(refused(|o| o.invoice.lines.swap(0, 2)), line(1, "discount"));
+    assert_eq!(refused(|o| o.invoice.lines.swap(1, 2)), line(2, "discount"));
     assert_eq!(
         refused(|o| o
             .invoice
             .lines
             .iter_mut()
             .for_each(|l| l.tax_code = "109".into())),
-        field("tax_code")
+        line(0, "tax_code")
     );
     assert_eq!(
         refused(|o| o.invoice.lines.iter_mut().for_each(|l| l.rate = None)),
-        field("rate")
+        line(0, "rate")
     );
     assert_eq!(
         refused(|o| o
@@ -473,10 +491,52 @@ fn issues_an_invoice() -> Result<(), Error> {
             .lines
             .iter_mut()
             .for_each(|l| l.name = "*a*".into())),
-        field("name")
+        line(0, "name")
     );
     assert_eq!(refused(|o| o.extra = "[]".into()), field("extra"));
     assert_eq!(refused(|o| o.reason = 4), field("reason"));
+    assert_eq!(refused(|o| o.invoice.red = true), field("red"));
+    for bad in ["x", "a@b\r\nBcc: c@d", "@", "a@b,"] {
+        let one = Order {
+            email: bad.into(),
+            ..order.clone()
+        };
+        assert_eq!(
+            baiwang().issue(&one, &call()).err(),
+            field("email"),
+            "{bad}"
+        );
+    }
+    assert_eq!(refused(|o| o.phone = "x".into()), field("phone"));
+    assert_eq!(refused(|o| o.phone = "13800138000".into()), None);
+    assert_eq!(refused(|o| o.invoice.buyer.name.push('\0')), field("buyer"));
+    assert_eq!(refused(|o| o.invoice.note = "a\nb".into()), None);
+    let first = |quantity: &str, price: &str| {
+        let mut one = order.clone();
+        if let Some(line) = one.invoice.lines.first_mut() {
+            (line.quantity, line.price) = (quantity.into(), price.into());
+        }
+        baiwang()
+            .issue(&one, &call())
+            .map(|r| body(&r).pointer("/detailParam/0/dj").cloned())
+    };
+    // The price is reckoned if only how many is known.
+    assert_eq!(first("3", ""), Ok(Some("3333.3333333333".into())));
+    assert_eq!(first("", ""), Ok(None));
+    for (quantity, price, which) in [
+        ("zwei\n", "", "quantity"),
+        ("0", "", "quantity"),
+        ("-2", "", "quantity"),
+        ("", "5000", "quantity"),
+        ("2", "4000", "price"),
+        ("2", "x", "price"),
+    ] {
+        assert_eq!(
+            first(quantity, price),
+            Err(Error::BadLine(0, which)),
+            "{quantity} {price}"
+        );
+    }
     Ok(())
 }
 
@@ -517,6 +577,23 @@ fn says_how_far_an_invoice_is() {
         ("https://example.com/a.pdf", "")
     );
 
+    // A time that cannot be is none.
+    for (at, there) in [
+        ("20250306250203", false),
+        ("20250306096003", false),
+        ("2025-03-06 25:02:03", false),
+        ("20251306010203", false),
+        ("x", false),
+        ("20250306090203123", true),
+    ] {
+        let one = of(
+            json!({ "code": "0", "data": { "fpxx": { "status": "2", "qdfphm": "25317000000000000009", "kprq": at } } }),
+        );
+        assert!(
+            matches!(one, Answer::Done(Progress::Issued(i)) if i.at.is_some() == there),
+            "{at}"
+        );
+    }
     // Something else than we know, or an invoice without a number, is no answer.
     for data in [
         json!({ "status": "77" }),
@@ -615,6 +692,22 @@ fn takes_an_invoice_back() -> Result<(), Error> {
             Some(Error::BadField("parts"))
         );
     }
+    // Its tax has to be its share.
+    some.parts = vec![Part {
+        line: 0,
+        amount: 100_000,
+        tax: 1,
+    }];
+    assert_eq!(
+        baiwang().take_back(&some, &call()).err(),
+        Some(Error::BadField("parts"))
+    );
+    some.parts = vec![Part {
+        line: 2,
+        amount: 5_000,
+        tax: 0,
+    }];
+    assert!(baiwang().take_back(&some, &call()).is_ok());
     some.parts = vec![
         Part {
             line: 0,
@@ -723,11 +816,8 @@ fn reckons_the_tax() -> Result<(), Error> {
         china::split_tax(10_050, &percent("0.5")),
         Some((10_000, 50))
     );
-    assert_eq!(
-        china::split_tax(i64::MAX, &percent("100")),
-        Some((i64::MAX / 2, i64::MAX / 2 + 1))
-    );
-    for odd in ["", "x", "-1", "101", "1.2345"] {
+    assert!(china::split_tax(i64::MAX, &percent("20")).is_some());
+    for odd in ["", "x", "-1", "21", "1.2345", "0.13"] {
         assert_eq!(china::split_tax(1, &percent(odd)), None, "{odd}");
     }
     let mut one = sold();
@@ -741,7 +831,7 @@ fn reckons_the_tax() -> Result<(), Error> {
         line.amount = None;
     }
     let broken = one.clone();
-    assert_eq!(one.add_up(), Err(Error::BadField("amount")));
+    assert_eq!(one.add_up(), Err(Error::BadLine(2, "amount")));
     assert_eq!(one, broken);
     one = before;
     for line in &mut one.lines {

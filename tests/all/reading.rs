@@ -736,3 +736,109 @@ fn words_that_are_no_invoice_are_refused() {
     }
     let _ = invoice_from_words(&odd);
 }
+
+#[test]
+fn small_shifts_and_pieces_change_nothing() -> Result<(), Error> {
+    let whole = invoice_from_words(&words(NEW))?;
+    // One party stands a little higher than the other.
+    for (text, by) in [
+        ("示例科技有限公司", 2.5),
+        ("示例出行（上海）有限公司", -2.5),
+    ] {
+        let mut moved = words(NEW);
+        let label = if by > 0.0 { 11.9 } else { 112.4 };
+        for word in &mut moved {
+            if word.text == text || word.text == "名称：" && (word.left - label).abs() < 0.1 {
+                word.top += by;
+            }
+        }
+        let invoice = invoice_from_words(&moved)?;
+        assert_eq!(
+            (&invoice.buyer, &invoice.seller),
+            (&whole.buyer, &whole.seller),
+            "{text}"
+        );
+    }
+    // Every letter a word of its own, or numbers cut at the point.
+    let pieces = |cut: fn(&str) -> Vec<String>| -> Vec<Word> {
+        let mut out = Vec::new();
+        for word in words(NEW) {
+            let mut left = word.left;
+            for text in cut(&word.text) {
+                let width = text
+                    .chars()
+                    .map(|c| if c.is_ascii() { 1.6 } else { 3.2 })
+                    .sum();
+                out.push(Word {
+                    text,
+                    left,
+                    width,
+                    ..word.clone()
+                });
+                left += width;
+            }
+        }
+        out
+    };
+    let letters = pieces(|t| t.chars().map(String::from).collect());
+    let points = pieces(|t| t.split_inclusive('.').map(String::from).collect());
+    for words in [letters, points] {
+        let invoice = invoice_from_words(&words)?;
+        assert_eq!(
+            (invoice.net, invoice.tax, invoice.total),
+            (whole.net, whole.tax, whole.total)
+        );
+        assert_eq!(
+            invoice
+                .lines
+                .first()
+                .map(|l| (l.amount, l.tax, l.rate.clone())),
+            whole
+                .lines
+                .first()
+                .map(|l| (l.amount, l.tax, l.rate.clone()))
+        );
+        assert_eq!(invoice.doubts(), []);
+    }
+    Ok(())
+}
+
+#[test]
+fn several_in_one_pdf_are_refused() {
+    let mut both = words(NEW);
+    let next = words(NEW).into_iter().map(|w| Word { page: 1, ..w });
+    both.extend(next);
+    // The same one goes on.
+    assert!(invoice_from_words(&both).is_ok());
+    for word in both
+        .iter_mut()
+        .filter(|w| w.page == 1 && w.text == "25117000000000000017")
+    {
+        word.text = "25117000000000000018".into();
+    }
+    assert_eq!(invoice_from_words(&both), Err(Error::Several));
+}
+
+#[test]
+fn the_one_taken_back_is_no_second_invoice() -> Result<(), Error> {
+    let mut all: Vec<(f64, f64, &str)> = NEW.to_vec();
+    all.push((11.5, 104.5, "被红冲蓝字数电发票号码:"));
+    all.push((49.6, 104.5, "25117000000000000011"));
+    let invoice = invoice_from_words(&words(&all))?;
+    assert_eq!(invoice.number, "25117000000000000017");
+    assert_eq!(invoice.replaces, "25117000000000000011");
+    Ok(())
+}
+
+#[test]
+fn a_sum_nothing_stands_behind_is_doubted() -> Result<(), Error> {
+    let bare: Vec<Word> = words(NEW)
+        .into_iter()
+        .filter(|w| !w.text.contains('计') && !w.text.contains("¥90") && !w.text.contains("¥2"))
+        .collect();
+    let mut invoice = invoice_from_words(&bare)?;
+    invoice.words.clear();
+    (invoice.net, invoice.tax) = (None, None);
+    assert!(invoice.doubts().contains(&Doubt::Missing("net")));
+    Ok(())
+}

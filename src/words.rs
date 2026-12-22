@@ -208,6 +208,16 @@ impl Page {
         rows.sort_by(|a, b| a.y.total_cmp(&b.y));
         for row in &mut rows {
             row.bits.sort_by(|a, b| a.left.total_cmp(&b.left));
+            let bits = std::mem::take(&mut row.bits);
+            for bit in bits {
+                match row.bits.last_mut().filter(|last| one_number(last, &bit)) {
+                    Some(last) => {
+                        last.text.push_str(&bit.text);
+                        last.right = bit.right;
+                    }
+                    None => row.bits.push(bit),
+                }
+            }
         }
         Self { rows }
     }
@@ -258,6 +268,19 @@ impl Page {
     }
 }
 
+/// Whether two bits are parts of one number: some programs give every letter, or what stands behind the point, as a word of its own.
+fn one_number(a: &Bit, b: &Bit) -> bool {
+    let of = |text: &str| {
+        let c = |c: char| c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '¥' | '%');
+        text.chars().all(c)
+    };
+    let gap = (b.left - a.right) / a.height.max(1.0);
+    let touch = (-0.4..0.15).contains(&gap) && of(&a.text) && of(&b.text);
+    let open = a.text.ends_with(['.', ',', '-', '¥']) || b.text.starts_with(['.', ',', '%']);
+    let letters = a.text.len() == 1 || b.text.len() == 1;
+    touch && (open || letters) && !(a.text.contains('.') && b.text.contains('.'))
+}
+
 /// Whether a label begins with this bit.
 fn begins_label(row: &Row, at: usize) -> bool {
     LABELS.iter().any(|label| {
@@ -292,6 +315,9 @@ pub fn invoice_from_words(words: &[Word]) -> Result<Invoice, Error> {
         .into_iter()
         .find(|k| *k != Kind::Unknown)
         .unwrap_or_default();
+    if several(&page) {
+        return Err(Error::Several);
+    }
     numbers(&page, &mut out);
     if out.number.is_empty() {
         return Err(Error::NotInvoice);
@@ -315,6 +341,22 @@ pub fn invoice_from_words(words: &[Word]) -> Result<Invoice, Error> {
         }
     }
     Ok(out)
+}
+
+/// Whether several numbers are given, as when two invoices are in one PDF. One with several pages has its number on each.
+fn several(page: &Page) -> bool {
+    let of = |(i, row): (usize, &Row)| {
+        // 被红冲蓝字数电发票号码: the one it takes back.
+        let text = row.text();
+        if ["蓝字", "红冲", "正数"].iter().any(|w| text.contains(w)) {
+            return None;
+        }
+        let number = page.after(i, &row.find("发票号码:", 0)?);
+        Some(number).filter(|n| digits(n) && matches!(n.len(), 8 | 20))
+    };
+    let mut all = page.rows.iter().enumerate().filter_map(of);
+    let first = all.next();
+    all.any(|n| Some(n) != first)
 }
 
 fn numbers(page: &Page, out: &mut Invoice) {
@@ -376,13 +418,23 @@ fn parties(page: &Page, out: &mut Invoice) {
                 .any(|n| b.text.contains(n))
         })
     });
-    let pair = names.first().zip(names.get(1));
-    let across = pair.is_some_and(|((a, _), (b, _))| a == b);
+    // Beside each other, the buyer on the left, even if one stands a little higher; or the buyer above.
+    let side = |all: &mut Vec<(usize, Label)>| {
+        all.truncate(2);
+        let far = |a: &(usize, Label), b: &(usize, Label)| (a.1.left - b.1.left).abs() > 40.0;
+        let across = matches!(all.as_slice(), [a, b] if far(a, b));
+        if across {
+            all.sort_by(|a, b| a.1.left.total_cmp(&b.1.left));
+        }
+        across
+    };
+    let across = side(&mut names);
+    side(&mut tax);
     for (n, party) in [&mut out.buyer, &mut out.seller].into_iter().enumerate() {
         if let Some((row, label)) = names.get(n) {
             let end = names
                 .get(n + 1)
-                .filter(|(r, _)| r == row)
+                .filter(|_| across)
                 .map_or(f64::MAX, |(_, l)| l.left);
             party.name = if across {
                 boxed(page, *row, label, end)

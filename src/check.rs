@@ -43,8 +43,8 @@ pub trait Checker {
 }
 
 impl Invoice {
-    /// What is not the same in another one, of all that both have: `number`, `code`, `date`, `net`, `tax`, `total`, `buyer`, `buyer_number`,
-    /// `seller`, `seller_number`. Compare what you were given with what the tax office has.
+    /// What is not the same in another one, of all that both have: `kind`, `number`, `code`, `date`, `net`, `tax`, `total`, `buyer`,
+    /// `buyer_number`, `seller`, `seller_number`. Compare what you were given with what the tax office has.
     pub fn differs(&self, other: &Self) -> Vec<&'static str> {
         let mut out = Vec::new();
         // Some print the wide form of a bracket, some the narrow one.
@@ -85,6 +85,12 @@ impl Invoice {
             if !one.is_empty() && !two.is_empty() && !same {
                 out.push(name);
             }
+        }
+        // One for a motorway is an ordinary one, and not all say so.
+        let kind = |k: Kind| if k == Kind::Toll { Kind::Ordinary } else { k };
+        let (one, two) = (kind(self.kind), kind(other.kind));
+        if one != two && one != Kind::Unknown && two != Kind::Unknown {
+            out.push("kind");
         }
         for (name, one, two) in [
             ("net", self.net, other.net),
@@ -133,8 +139,19 @@ pub(crate) fn facts(invoice: &Invoice) -> Result<Facts<'_>, Error> {
     let check = invoice.check_code.as_str();
     let last = check.len().checked_sub(6).and_then(|at| check.get(at..));
     let last = last.filter(|l| digits(l)).unwrap_or_default();
-    if amount.is_none() && (long || last.is_empty()) {
-        return Err(Error::BadField(if long { "total" } else { "net" }));
+    // An ordinary one is known by its check code, the others by the amount: every question costs money, so none is asked in vain.
+    let by_code = !long && matches!(invoice.kind, Kind::Ordinary | Kind::Toll);
+    if by_code && last.is_empty() {
+        return Err(Error::BadField("check_code"));
+    }
+    if !by_code && amount.is_none() && (invoice.kind != Kind::Unknown || last.is_empty()) {
+        return Err(Error::BadField(
+            if long || invoice.kind == Kind::UsedVehicle {
+                "total"
+            } else {
+                "net"
+            },
+        ));
     }
     Ok(Facts {
         code,
@@ -150,6 +167,11 @@ pub(crate) fn yuan(fen: i64) -> String {
     let less = if fen < 0 { "-" } else { "" };
     let all = fen.unsigned_abs();
     format!("{less}{}.{:02}", all / 100, all % 100)
+}
+
+/// Whether an answer says enough to compare: without a day and an amount everything would seem to be right.
+pub(crate) fn whole(found: &Invoice) -> bool {
+    !found.number.is_empty() && found.date.is_some() && found.total.or(found.net).is_some()
 }
 
 /// The names a provider gives to what an invoice says, in the order of the fields.

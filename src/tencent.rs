@@ -6,7 +6,7 @@ use http::{Request, Response};
 use jiff::Timestamp;
 use serde_json::{Map, Value};
 
-use crate::check::{Checked, Checker, Names, State, air, facts, invoice, rail};
+use crate::check::{Checked, Checker, Names, State, air, facts, invoice, rail, whole};
 use crate::error::Error;
 use crate::invoice::{Invoice, Kind, day, fen, kind_of_number};
 use crate::online::{
@@ -221,7 +221,7 @@ impl Checker for Tencent {
             // It may not count any more: nobody is told that it does.
             _ => return Answer::Unknown(said("no_state")),
         };
-        if found.number.is_empty() {
+        if !whole(&found) || answer.status() != 200 {
             return Answer::Unknown(said("no_invoice"));
         }
         Answer::Done(Checked {

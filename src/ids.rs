@@ -210,6 +210,10 @@ pub fn credit_code(text: &str) -> Result<CreditCode, Error> {
     if !number.ends_with(last) {
         return Err(Error::BadCheck);
     }
+    // No authority that registers has this number.
+    if number.starts_with('0') {
+        return Err(Error::BadCharacter);
+    }
     Ok(CreditCode {
         region: region.to_owned(),
         organisation: piece(&number, 8, 17).to_owned(),
@@ -333,10 +337,10 @@ pub fn plate(text: &str) -> Result<Plate, Error> {
         // Small cars have the letter first, large ones last.
         [_, _, rest @ ..] if rest.len() == 6 && rest.iter().all(plain) => {
             let digits = |part: &[char]| part.iter().all(char::is_ascii_digit);
-            let small =
-                matches!(rest, [first, _, more @ ..] if first.is_ascii_uppercase() && digits(more));
-            let large =
-                matches!(rest, [more @ .., last] if last.is_ascii_uppercase() && digits(more));
+            // The letter says what drives it: A to E a battery alone, F to K something else, too.
+            let drive = |c: &char| matches!(c, 'A'..='H' | 'J' | 'K');
+            let small = matches!(rest, [first, _, more @ ..] if drive(first) && digits(more));
+            let large = matches!(rest, [more @ .., last] if drive(last) && digits(more));
             if !small && !large {
                 return Err(Error::BadCharacter);
             }

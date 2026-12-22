@@ -109,10 +109,15 @@ pub(crate) fn check_keys(id: &str, secret: &str) -> Result<(), Error> {
     if id.is_empty() || !plain(id) {
         return Err(Error::BadKey("id"));
     }
-    if secret.is_empty() {
+    if !visible(secret) {
         return Err(Error::BadKey("secret"));
     }
     Ok(())
+}
+
+/// Whether there is something, without spaces or line ends that came along when it was copied.
+pub(crate) fn visible(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_graphic())
 }
 
 /// Whether it can stand in an address or between quotes.

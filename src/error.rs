@@ -27,6 +27,8 @@ pub enum Error {
     BadKey(&'static str),
     /// Something that is asked for cannot be so, or is missing: which field.
     BadField(&'static str),
+    /// The same in a line of an invoice: which line, from 0, and which field.
+    BadLine(usize, &'static str),
 }
 
 impl Error {
@@ -45,6 +47,7 @@ impl Error {
             Self::TooLarge => "too_large",
             Self::BadKey(_) => "bad_key",
             Self::BadField(_) => "bad_field",
+            Self::BadLine(..) => "bad_line",
         }
     }
 }
@@ -53,6 +56,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::BadKey(which) | Self::BadField(which) => write!(f, "{}: {which}", self.code()),
+            Self::BadLine(line, which) => write!(f, "bad_line: {line}: {which}"),
             _ => f.write_str(self.code()),
         }
     }

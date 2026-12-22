@@ -173,7 +173,7 @@ pub struct Leg {
 /// Something in an invoice that does not fit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Doubt {
-    /// It is not there: `number`, `date`, `total`, `buyer`, `seller`.
+    /// It is not there: `number`, `date`, `total`, `buyer`, `seller`, `net`.
     Missing(&'static str),
     /// 发票号码 or 发票代码 has not the digits it should have.
     Number,
@@ -217,12 +217,19 @@ impl Invoice {
     /// What does not fit in it. Nothing does not mean that it is genuine: only the tax office knows that.
     pub fn doubts(&self) -> Vec<Doubt> {
         let mut out = Vec::new();
+        let ticket = matches!(self.kind, Kind::Rail | Kind::Air | Kind::UsedVehicle);
         for (missing, name) in [
             (self.number.is_empty(), "number"),
             (self.date.is_none(), "date"),
             (self.total.is_none(), "total"),
             (self.buyer.name.is_empty(), "buyer"),
-            (self.seller.name.is_empty(), "seller"),
+            // A train ticket does not say who sells it.
+            (
+                self.seller.name.is_empty() && self.kind != Kind::Rail,
+                "seller",
+            ),
+            // Without it nothing says that the sum with tax was read rightly.
+            (self.net.is_none() && !ticket, "net"),
         ] {
             if missing {
                 out.push(Doubt::Missing(name));
@@ -287,7 +294,7 @@ impl Invoice {
                 && !near(
                     quantity * price * 100.0,
                     amount,
-                    1.5 + amount.abs() as f64 / 1e9,
+                    1.5 + amount.unsigned_abs() as f64 / 1e9,
                 )
             {
                 out.push(Doubt::LineAmount(i));
@@ -297,7 +304,8 @@ impl Invoice {
     }
 }
 
-/// Percent as thousandths of a percent, so that nothing is lost; none if it has more than three places or is above 100.
+/// Percent as thousandths of a percent, so that nothing is lost. None if no rate can be so: there is 0, and there are some from 0.5 to 17.
+/// Who writes 0.13 means 13.
 fn thousandths(percent: &str) -> Option<i64> {
     let percent = decimal(percent)?;
     let (whole, part) = percent.split_once('.').unwrap_or((&percent, ""));
@@ -306,7 +314,7 @@ fn thousandths(percent: &str) -> Option<i64> {
         return None;
     }
     let all = format!("{whole}{part:0<3}").parse().ok()?;
-    (0..=100_000).contains(&all).then_some(all)
+    (all == 0 || (500..=20_000).contains(&all)).then_some(all)
 }
 
 /// 13 is 0.13.
@@ -355,16 +363,16 @@ impl Invoice {
     pub fn add_up(&mut self) -> Result<(), Error> {
         let mut taxes = Vec::with_capacity(self.lines.len());
         let (mut net, mut tax) = (0_i64, 0_i64);
-        for line in &self.lines {
-            let amount = line.amount.ok_or(Error::BadField("amount"))?;
+        for (i, line) in self.lines.iter().enumerate() {
+            let amount = line.amount.ok_or(Error::BadLine(i, "amount"))?;
             let own = match (line.tax, &line.rate) {
                 (Some(tax), _) => tax,
                 (None, Some(Rate::Percent(percent))) => {
-                    let rate = thousandths(percent).ok_or(Error::BadField("rate"))?;
+                    let rate = thousandths(percent).ok_or(Error::BadLine(i, "rate"))?;
                     share(amount, rate, 100_000)
                 }
                 (None, Some(Rate::Exempt | Rate::Untaxed)) => 0,
-                (None, _) => return Err(Error::BadField("rate")),
+                (None, _) => return Err(Error::BadLine(i, "rate")),
             };
             taxes.push(own);
             net = net.checked_add(amount).ok_or(Error::TooLarge)?;

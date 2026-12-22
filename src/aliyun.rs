@@ -5,7 +5,7 @@ use std::fmt;
 use http::{Request, Response};
 use serde_json::Value;
 
-use crate::check::{Checked, Checker, Names, State, facts, invoice, no_tax};
+use crate::check::{Checked, Checker, Names, State, facts, invoice, no_tax, whole};
 use crate::error::Error;
 use crate::invoice::{Invoice, kind_of_code};
 use crate::online::{
@@ -192,7 +192,7 @@ impl Checker for Aliyun {
             // It may not count any more: nobody is told that it does.
             _ => return Answer::Unknown(said),
         };
-        if found.number.is_empty() {
+        if !whole(&found) || answer.status() != 200 {
             return Answer::Unknown(said);
         }
         Answer::Done(Checked {
