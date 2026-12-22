@@ -132,7 +132,7 @@ pub(crate) fn facts(invoice: &Invoice) -> Result<Facts<'_>, Error> {
     };
     let check = invoice.check_code.as_str();
     let last = check.len().checked_sub(6).and_then(|at| check.get(at..));
-    let last = last.unwrap_or_default();
+    let last = last.filter(|l| digits(l)).unwrap_or_default();
     if amount.is_none() && (long || last.is_empty()) {
         return Err(Error::BadField(if long { "total" } else { "net" }));
     }
@@ -189,9 +189,6 @@ pub(crate) fn invoice(value: &Value, names: &Names) -> Invoice {
             tax,
             code,
         ] = names.line;
-        let percent = text(one, percent);
-        // 3 and 3% are the same; 0.03 is never written.
-        let sign = decimal(&percent).is_some();
         Line {
             name: text(one, name),
             spec: text(one, spec),
@@ -199,11 +196,7 @@ pub(crate) fn invoice(value: &Value, names: &Names) -> Invoice {
             quantity: decimal(&text(one, quantity)).unwrap_or_default(),
             price: decimal(&text(one, price)).unwrap_or_default(),
             amount: fen(&text(one, amount)),
-            rate: if sign {
-                rate(&format!("{percent}%"))
-            } else {
-                rate(&percent)
-            },
+            rate: rate(&text(one, percent)),
             tax: fen(&text(one, tax)),
             tax_code: Some(text(one, code))
                 .filter(|c| c.len() == 19)

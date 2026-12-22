@@ -2,7 +2,7 @@
 
 use crate::error::Error;
 use crate::invoice::{
-    Invoice, Kind, Leg, Line, Rate, Trip, day, decimal, fen, kind_of_number, kind_of_title, rate,
+    Invoice, Kind, Leg, Line, Trip, day, decimal, fen, kind_of_number, kind_of_title, rate,
 };
 use crate::money::of_words;
 use crate::read::time;
@@ -307,7 +307,13 @@ pub fn invoice_from_words(words: &[Word]) -> Result<Invoice, Error> {
     if out.kind == Kind::Rail {
         rail(&page, &mut out);
     }
-    out.red |= out.total.is_some_and(|t| t < 0);
+    out.red |= out.total.is_some_and(|t| t < 0) || !out.replaces.is_empty();
+    for party in [&mut out.buyer, &mut out.seller] {
+        // As companies are registered.
+        if !party.name.is_ascii() {
+            party.name = party.name.replace('(', "（").replace(')', "）");
+        }
+    }
     Ok(out)
 }
 
@@ -680,10 +686,12 @@ fn place(bit: &Bit, heads: &Columns, line: &mut Line, more: &mut Vec<(String, St
 fn line(row: &Row, heads: &Columns, more: &mut Vec<(String, String)>) -> Line {
     let mut out = Line::default();
     let bits = &row.bits;
-    let at = bits.iter().rposition(|b| {
-        b.left > heads.name
-            && (is_rate(&b.text) || b.text.starts_with('*') && b.left > heads.amount)
-    });
+    // *** may stand for the rate, for the tax, or for both.
+    let stars = |b: &Bit| b.text.starts_with("**") && b.left > heads.amount;
+    let at = bits
+        .iter()
+        .rposition(|b| b.left > heads.name && is_rate(&b.text))
+        .or_else(|| bits.iter().position(stars));
     // The amount is the last number before the rate; without a rate, the first one under its head.
     let amount = match at {
         Some(at) => bits
@@ -699,15 +707,6 @@ fn line(row: &Row, heads: &Columns, more: &mut Vec<(String, String)>) -> Line {
         out.tax = bits.iter().skip(at + 1).find_map(|b| fen(&b.text));
     } else if let Some(at) = amount {
         out.tax = bits.iter().skip(at + 1).find_map(|b| fen(&b.text));
-    }
-    if matches!(&out.rate, Some(Rate::Percent(_))) || out.tax.is_none() {
-        // *** in the place of the tax says there is none.
-        let stars = bits
-            .iter()
-            .any(|b| b.text.starts_with("**") && b.left > heads.amount);
-        if stars && at.is_none() {
-            out.rate = Some(Rate::Other("***".to_owned()));
-        }
     }
     out.amount = amount.and_then(|a| bits.get(a)).and_then(|b| fen(&b.text));
     for bit in bits.iter().take(amount.or(at).unwrap_or(bits.len())) {

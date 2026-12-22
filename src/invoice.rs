@@ -4,7 +4,7 @@ use jiff::civil::{Date, Time};
 
 use crate::error::Error;
 use crate::ids::tax_number;
-use crate::money::of_words;
+use crate::money::{in_words, of_words};
 
 /// An invoice: 发票. A text that is empty and an amount that is `None` were not there.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -265,7 +265,9 @@ impl Invoice {
         if !self.words.is_empty() {
             // A red one says so before the words or leaves it out.
             let words = of_words(&self.words).ok();
-            let same = |total: i64| words.is_some_and(|w| w == total || self.red && w == -total);
+            let same = |total: i64| {
+                words.is_some_and(|w| w == total || self.red && w == total.wrapping_neg())
+            };
             if self.total.is_some_and(|total| !same(total)) {
                 out.push(Doubt::Words);
             }
@@ -292,6 +294,90 @@ impl Invoice {
             }
         }
         out
+    }
+}
+
+/// Percent as thousandths of a percent, so that nothing is lost; none if it has more than three places or is above 100.
+fn thousandths(percent: &str) -> Option<i64> {
+    let percent = decimal(percent)?;
+    let (whole, part) = percent.split_once('.').unwrap_or((&percent, ""));
+    let part = part.trim_end_matches('0');
+    if part.len() > 3 || whole.starts_with('-') || whole.len() > 3 {
+        return None;
+    }
+    let all = format!("{whole}{part:0<3}").parse().ok()?;
+    (0..=100_000).contains(&all).then_some(all)
+}
+
+/// 13 is 0.13.
+#[cfg(feature = "baiwang")]
+pub(crate) fn part_of_one(percent: &str) -> Option<String> {
+    let all = format!("{:06}", thousandths(percent)?);
+    let (whole, part) = all.split_at(1);
+    let part = part.trim_end_matches('0');
+    let point = if part.is_empty() { "" } else { "." };
+    Some(format!("{whole}{point}{part}"))
+}
+
+/// `a * b / c` to the nearest, half away from zero.
+fn share(a: i64, b: i64, c: i64) -> i64 {
+    let (a, b, c) = (i128::from(a), i128::from(b), i128::from(c));
+    let twice = a * b * 2;
+    let round = if twice < 0 { -c } else { c };
+    // No larger than `a`, as `b` is never larger than `c`.
+    i64::try_from((twice + round) / (c * 2)).unwrap_or(0)
+}
+
+/// Splits an amount with tax, in fen, into the one without tax and the tax. `None` if the rate is no number that can be.
+///
+/// ```
+/// use china::{Rate, split_tax};
+///
+/// // 113.00 yuan with 13%.
+/// assert_eq!(split_tax(11300, &Rate::Percent("13".into())), Some((10000, 1300)));
+/// assert_eq!(split_tax(11300, &Rate::Exempt), Some((11300, 0)));
+/// ```
+pub fn split_tax(total: i64, rate: &Rate) -> Option<(i64, i64)> {
+    let tax = match rate {
+        Rate::Percent(percent) => {
+            let rate = thousandths(percent)?;
+            share(total, rate, 100_000 + rate)
+        }
+        Rate::Exempt | Rate::Untaxed => 0,
+        Rate::Other(_) => return None,
+    };
+    Some((total - tax, tax))
+}
+
+impl Invoice {
+    /// Puts in the tax of every line that has an amount and a rate but no tax, then the three sums and the words.
+    /// It is an error, and nothing is changed, if a line has no amount, or no rate to reckon with.
+    pub fn add_up(&mut self) -> Result<(), Error> {
+        let mut taxes = Vec::with_capacity(self.lines.len());
+        let (mut net, mut tax) = (0_i64, 0_i64);
+        for line in &self.lines {
+            let amount = line.amount.ok_or(Error::BadField("amount"))?;
+            let own = match (line.tax, &line.rate) {
+                (Some(tax), _) => tax,
+                (None, Some(Rate::Percent(percent))) => {
+                    let rate = thousandths(percent).ok_or(Error::BadField("rate"))?;
+                    share(amount, rate, 100_000)
+                }
+                (None, Some(Rate::Exempt | Rate::Untaxed)) => 0,
+                (None, _) => return Err(Error::BadField("rate")),
+            };
+            taxes.push(own);
+            net = net.checked_add(amount).ok_or(Error::TooLarge)?;
+            tax = tax.checked_add(own).ok_or(Error::TooLarge)?;
+        }
+        let total = net.checked_add(tax).ok_or(Error::TooLarge)?;
+        for (line, own) in self.lines.iter_mut().zip(taxes) {
+            line.tax = Some(own);
+        }
+        (self.net, self.tax, self.total) = (Some(net), Some(tax), Some(total));
+        self.words = in_words(total);
+        self.red = total < 0;
+        Ok(())
     }
 }
 
@@ -481,8 +567,8 @@ pub(crate) fn rate(text: &str) -> Option<Rate> {
     let Some(number) = decimal(number) else {
         return other();
     };
-    // Without a sign 0.13 and 1 are parts of one, 13 is not.
-    let part = !percent && (number.starts_with("0") || number.trim_end_matches(['0', '.']) == "1");
+    // Without a sign 0.13 is a part of one; 13, 1 and 0.5 are percent: there is no rate from 20% on.
+    let part = !percent && (number.starts_with("0.0") || number.starts_with("0.1"));
     let number = if part {
         decimal(&format!("{number}E2"))
     } else {
@@ -527,6 +613,8 @@ mod tests {
             ("0.010", percent("1")),
             ("0", percent("0")),
             ("1", percent("1")),
+            ("0.5", percent("0.5")),
+            ("0.005", percent("0.5")),
             ("13", percent("13")),
             ("13.00%", percent("13")),
             ("10%", percent("10")),

@@ -9,7 +9,7 @@ use crate::check::{Checked, Checker, Names, State, facts, invoice, no_tax};
 use crate::error::Error;
 use crate::invoice::{Invoice, kind_of_code};
 use crate::online::{
-    Answer, Call, Said, Why, check_call, check_keys, hash, hex, mac, plain, request, text, unclear,
+    Answer, Call, Said, Why, check_call, check_keys, hash, hex, mac, request, text, unclear,
 };
 
 /// What the console of Alibaba Cloud shows.
@@ -108,9 +108,6 @@ impl Checker for Aliyun {
         .filter(|(_, value)| !value.is_empty())
         .map(|(name, value)| format!("{name}={value}"))
         .collect();
-        if !plain(facts.last) {
-            return Err(Error::BadField("check_code"));
-        }
         let query = query.join("&");
         let empty = hash(b"");
         let now = call.now.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
