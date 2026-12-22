@@ -1,0 +1,46 @@
+[package]
+name = "china"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+description = "What only China has: identity and company numbers, amounts in words, invoices (fapiao) read, checked and issued"
+repository = "https://github.com/ZhijieGears/china"
+publish = false
+
+[features]
+# Invoices read from XML, OFD, the words of a PDF and the text of a QR code.
+invoice = ["dep:flate2", "dep:quick-xml"]
+# Invoices checked by the tax office, through Alibaba Cloud.
+aliyun = ["online"]
+# The same through Tencent Cloud.
+tencent = ["online"]
+# What the providers share.
+online = ["invoice", "dep:aws-lc-rs", "dep:http", "dep:serde_json"]
+
+[dependencies]
+aws-lc-rs = { version = "1.20", optional = true }
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"], optional = true }
+http = { version = "1.6", optional = true }
+jiff = { version = "1.1.1", default-features = false, features = ["std"] }
+quick-xml = { version = "0.43", optional = true }
+serde_json = { version = "1.0.157", optional = true }
+
+[[test]]
+name = "all"
+path = "tests/all/main.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+expect_used = "warn"
+panic = "warn"
+unwrap_used = "warn"
+indexing_slicing = "warn"
+allow_attributes_without_reason = "warn"
+
+[profile.release]
+debug = "line-tables-only"
