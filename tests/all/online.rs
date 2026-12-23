@@ -1,3 +1,4 @@
+use aws_lc_rs::hmac::{HMAC_SHA256, Key, sign};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use china::{
@@ -89,9 +90,17 @@ fn asks_tencent() -> Result<(), Error> {
         json!({ "InvoiceCode": "011002500111", "InvoiceNo": "00000001", "InvoiceDate": "2020-01-02", "Amount": "100.00", "CheckCode": "123456" })
     );
     assert_eq!(header(&request, "x-tc-timestamp"), "1741222923");
+    // Reckoned by another program, for both orders of the fields: `preserve_order` of `serde_json` changes it.
+    let signature = if request.body().starts_with(br#"{"Amount"#) {
+        "56d59998f32b64a5f35c15cdd03fd48af67e3ef61049f3ef2598a55262b4bbf5"
+    } else {
+        "58c037ab9d114c9511e8d1e6c3fbd1fc7a1b9ca495b3c3edaab01c9ce361a794"
+    };
     assert_eq!(
         header(&request, "authorization"),
-        "TC3-HMAC-SHA256 Credential=keyid/2025-03-06/ocr/tc3_request, SignedHeaders=content-type;host, Signature=56d59998f32b64a5f35c15cdd03fd48af67e3ef61049f3ef2598a55262b4bbf5"
+        format!(
+            "TC3-HMAC-SHA256 Credential=keyid/2025-03-06/ocr/tc3_request, SignedHeaders=content-type;host, Signature={signature}"
+        )
     );
     Ok(())
 }
@@ -415,9 +424,24 @@ fn issues_an_invoice() -> Result<(), Error> {
         "https://api.baiwangjs.com/swgx-saas/agentinvoiceservice-cloudservice-cloudservice/agentiscloud/cloud/v2/applyInvoice"
     );
     assert_eq!(header(&request, "date"), "Thu, 06 Mar 2025 01:02:03 GMT");
+    // The version of this library is signed, too.
+    let signed = concat!(
+        "POST /swgx-saas/agentinvoiceservice-cloudservice-cloudservice/agentiscloud/cloud/v2/applyInvoice HTTP/1.1\n",
+        "date: Thu, 06 Mar 2025 01:02:03 GMT\n",
+        "host: api.baiwangjs.com\n",
+        "x-htjs-nonce: abcdefghijklmnop\n",
+        "x-htjs-ua: china/",
+        env!("CARGO_PKG_VERSION")
+    );
+    let signature = STANDARD.encode(sign(
+        &Key::new(HMAC_SHA256, b"keysecret"),
+        signed.as_bytes(),
+    ));
     assert_eq!(
         header(&request, "authorization"),
-        r#"hmac username="key", algorithm="hmac-sha256", headers="request-line date host x-htjs-nonce x-htjs-ua", signature="6EGmLOvyt0QMvjnbyCjsApoP86qdZeF5+sfFZoIi7eQ=""#
+        format!(
+            r#"hmac username="key", algorithm="hmac-sha256", headers="request-line date host x-htjs-nonce x-htjs-ua", signature="{signature}""#
+        )
     );
     let sent = body(&request);
     let is = |path: &str, what: &str| {

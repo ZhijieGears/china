@@ -17,7 +17,7 @@ It does not: say whether a person or a company exists or belongs to a name; know
 
 ```toml
 [dependencies]
-china = { git = "https://github.com/ZhijieGears/china", tag = "v0.1.0", features = ["invoice", "tencent"] }
+china = { git = "https://github.com/ZhijieGears/china", tag = "v0.1.1", features = ["invoice", "tencent"] }
 http = "1.6"
 jiff = "1.1"
 ```
